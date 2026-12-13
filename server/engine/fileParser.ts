@@ -2,8 +2,8 @@ import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { XMLParser } from 'fast-xml-parser';
 import { parquetReadObjects } from 'hyparquet';
-import type { SupportedFileFormat } from '../../src/types/analytics';
-import { sanitizeColumnName } from './sqlGuard';
+import type { SupportedFileFormat } from '../../src/types/analytics.ts';
+import { sanitizeColumnName } from './sqlGuard.ts';
 
 export interface ParsedDatasetResult {
   format: SupportedFileFormat;

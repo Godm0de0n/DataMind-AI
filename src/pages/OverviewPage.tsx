@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ArrowRight, RefreshCw, Upload, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
+import { ArrowRight, RefreshCw, Upload, AlertTriangle, CheckCircle2, Info, Trash2, RotateCcw } from 'lucide-react';
 import type { DashboardChartSpec, NavigationView, ProjectState } from '../types/analytics';
 import { InteractiveChartCard } from '../components/charts/InteractiveChartCard';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { formatBytes } from '../services/api';
 
 interface OverviewPageProps {
@@ -11,6 +12,8 @@ interface OverviewPageProps {
   onNavigate: (view: NavigationView) => void;
   onOpenSql: (sql: string) => void;
   onGenerateInsights: () => Promise<void>;
+  onDeleteSampleDatasets: () => Promise<void>;
+  onReloadSample: () => Promise<void>;
 }
 
 export function OverviewPage({
@@ -20,9 +23,15 @@ export function OverviewPage({
   onNavigate,
   onOpenSql,
   onGenerateInsights,
+  onDeleteSampleDatasets,
+  onReloadSample,
 }: OverviewPageProps) {
   const [refreshingInsights, setRefreshingInsights] = useState(false);
+  const [confirmDeleteSampleOpen, setConfirmDeleteSampleOpen] = useState(false);
+  const [deletingSample, setDeletingSample] = useState(false);
+  const [reloadingSample, setReloadingSample] = useState(false);
 
+  const sampleDatasetsCount = project.datasets.filter((d) => d.isDemo).length;
   const totalDatasets = project.datasets.length;
   const totalRecords = project.datasets.reduce((sum, d) => sum + d.rowCount, 0);
   const totalColumns = project.datasets.reduce((sum, d) => sum + d.columnCount, 0);
@@ -50,10 +59,11 @@ export function OverviewPage({
           Upload your datasets to start analyzing
         </h1>
         <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-lg mx-auto">
-          Drop CSV, Parquet, JSON, XML, or Excel files into this workspace. DataMind AI will profile
-          schemas, detect relationships, build interactive visualizations, and prepare your SQL engine.
+          Drop CSV, Parquet, JSON, XML, or Excel files into this session workspace. DataMind AI will
+          profile schemas, detect relationships, build interactive visualizations, and prepare your
+          SQL engine. Nothing is saved after your session ends.
         </p>
-        <div className="mt-6 flex items-center justify-center gap-3">
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
             type="button"
             onClick={() => onNavigate('datasets')}
@@ -61,6 +71,22 @@ export function OverviewPage({
           >
             <Upload className="w-4 h-4" />
             Upload Data Files
+          </button>
+          <button
+            type="button"
+            disabled={reloadingSample}
+            onClick={async () => {
+              setReloadingSample(true);
+              try {
+                await onReloadSample();
+              } finally {
+                setReloadingSample(false);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition-colors disabled:opacity-50"
+          >
+            <RotateCcw className="w-4 h-4" />
+            {reloadingSample ? 'Loading Sample...' : 'Load Sample Data'}
           </button>
         </div>
       </div>
@@ -80,7 +106,18 @@ export function OverviewPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {sampleDatasetsCount > 0 && (
+            <button
+              type="button"
+              disabled={deletingSample}
+              onClick={() => setConfirmDeleteSampleOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{deletingSample ? 'Deleting...' : 'Delete Sample Data'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('chat')}
@@ -317,6 +354,23 @@ export function OverviewPage({
           </table>
         </div>
       </section>
+      <ConfirmDialog
+        open={confirmDeleteSampleOpen}
+        title={`Delete all ${sampleDatasetsCount} sample datasets?`}
+        description="This immediately removes all preloaded sample tables, sample relationships, and sample queries from this session workspace so you can start clean with your own data."
+        confirmLabel="Delete Sample Data"
+        destructive
+        onCancel={() => setConfirmDeleteSampleOpen(false)}
+        onConfirm={async () => {
+          setConfirmDeleteSampleOpen(false);
+          setDeletingSample(true);
+          try {
+            await onDeleteSampleDatasets();
+          } finally {
+            setDeletingSample(false);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -4,7 +4,7 @@ import type {
   InferredColumnType,
   Relationship,
   RelationshipCardinality,
-} from '../../src/types/analytics';
+} from '../../src/types/analytics.ts';
 
 export interface DatasetWithRows {
   meta: DatasetMeta;

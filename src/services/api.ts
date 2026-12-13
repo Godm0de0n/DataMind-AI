@@ -13,8 +13,52 @@ import type {
   SqlExecutionResult,
 } from '../types/analytics';
 
+const SESSION_STORAGE_KEY = 'datamind-session-id';
+let fallbackSessionId: string | null = null;
+
+function generateSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `sess-${crypto.randomUUID()}`;
+  }
+  return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export function getSessionId(): string {
+  try {
+    const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (existing && existing.length >= 6) {
+      fallbackSessionId = existing;
+      return existing;
+    }
+    const created = fallbackSessionId ?? generateSessionId();
+    window.sessionStorage.setItem(SESSION_STORAGE_KEY, created);
+    fallbackSessionId = created;
+    return created;
+  } catch {
+    if (!fallbackSessionId) {
+      fallbackSessionId = generateSessionId();
+    }
+    return fallbackSessionId;
+  }
+}
+
+export function rotateSessionId(): string {
+  const nextId = generateSessionId();
+  fallbackSessionId = nextId;
+  try {
+    window.sessionStorage.setItem(SESSION_STORAGE_KEY, nextId);
+  } catch {
+    // Ignore storage error
+  }
+  return nextId;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const headers = new Headers(init?.headers);
+  if (!headers.has('X-Session-Id')) {
+    headers.set('X-Session-Id', getSessionId());
+  }
+  const res = await fetch(url, { ...init, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
@@ -29,7 +73,18 @@ export const api = {
       engine: string;
       dialect: string;
       geminiConfigured: boolean;
+      sessionOnly?: boolean;
     }>('/api/health'),
+
+  clearSession: async () => {
+    const currentId = getSessionId();
+    const res = await requestJson<{ cleared: boolean }>('/api/session', {
+      method: 'DELETE',
+      headers: { 'X-Session-Id': currentId },
+    });
+    rotateSessionId();
+    return res;
+  },
 
   listProjects: () => requestJson<{ projects: ProjectSummary[] }>('/api/projects'),
 
@@ -64,6 +119,7 @@ export const api = {
     }
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/upload`, {
       method: 'POST',
+      headers: { 'X-Session-Id': getSessionId() },
       body: form,
     });
     const data = await res.json().catch(() => ({}));
@@ -77,6 +133,16 @@ export const api = {
       qualityIssues: DataQualityIssue[];
     };
   },
+
+  deleteSampleDatasets: (projectId: string) =>
+    requestJson<{
+      removedCount: number;
+      project: ProjectState;
+      charts: DashboardChartSpec[];
+      qualityIssues: DataQualityIssue[];
+    }>(`/api/projects/${encodeURIComponent(projectId)}/datasets/sample`, {
+      method: 'DELETE',
+    }),
 
   deleteDataset: (projectId: string, datasetId: string) =>
     requestJson<{

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { Upload, Trash2, RefreshCw, Table2, KeyRound, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Upload, Trash2, RefreshCw, Table2, KeyRound, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import type { DatasetMeta, ProjectState } from '../types/analytics';
 import { api, formatBytes } from '../services/api';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -8,11 +8,19 @@ interface DatasetsPageProps {
   project: ProjectState;
   onUploadFiles: (files: File[], replaceDatasetId?: string) => Promise<void>;
   onDeleteDataset: (datasetId: string) => Promise<void>;
+  onDeleteSampleDatasets: () => Promise<void>;
+  onReloadSample: () => Promise<void>;
 }
 
 const ACCEPTED_TYPES = '.csv,.tsv,.json,.ndjson,.jsonl,.xml,.xlsx,.xls,.parquet';
 
-export function DatasetsPage({ project, onUploadFiles, onDeleteDataset }: DatasetsPageProps) {
+export function DatasetsPage({
+  project,
+  onUploadFiles,
+  onDeleteDataset,
+  onDeleteSampleDatasets,
+  onReloadSample,
+}: DatasetsPageProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
@@ -22,6 +30,11 @@ export function DatasetsPage({ project, onUploadFiles, onDeleteDataset }: Datase
   const [selectedDatasetId, setSelectedDatasetId] = useState<string>(project.datasets[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<'preview' | 'schema'>('preview');
   const [deleteTarget, setDeleteTarget] = useState<DatasetMeta | null>(null);
+  const [confirmDeleteSampleOpen, setConfirmDeleteSampleOpen] = useState(false);
+  const [deletingSample, setDeletingSample] = useState(false);
+  const [reloadingSample, setReloadingSample] = useState(false);
+
+  const sampleDatasetsCount = project.datasets.filter((d) => d.isDemo).length;
 
   // Server-backed paginated preview state (prevents loading large datasets into browser memory)
   const [pageRows, setPageRows] = useState<Record<string, unknown>[]>([]);
@@ -172,18 +185,54 @@ export function DatasetsPage({ project, onUploadFiles, onDeleteDataset }: Datase
 
       {/* Dataset Inventory List */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Uploaded Datasets ({project.datasets.length})
-          </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Click a dataset row to inspect schema and records
-          </span>
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Session Datasets ({project.datasets.length})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Kept in memory for this session only · Click a row to inspect schema and records
+            </p>
+          </div>
+
+          {sampleDatasetsCount > 0 && (
+            <button
+              type="button"
+              disabled={deletingSample}
+              onClick={() => setConfirmDeleteSampleOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>
+                {deletingSample
+                  ? 'Deleting Sample Data...'
+                  : `Delete Sample Data (${sampleDatasetsCount})`}
+              </span>
+            </button>
+          )}
         </div>
 
         {project.datasets.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-            No datasets in this workspace yet. Upload one or more files above.
+          <div className="p-10 text-center space-y-3">
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              No datasets in this session workspace yet. Upload one or more files above.
+            </p>
+            <button
+              type="button"
+              disabled={reloadingSample}
+              onClick={async () => {
+                setReloadingSample(true);
+                try {
+                  await onReloadSample();
+                } finally {
+                  setReloadingSample(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{reloadingSample ? 'Loading Sample Data...' : 'Load Sample Data'}</span>
+            </button>
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -433,7 +482,7 @@ export function DatasetsPage({ project, onUploadFiles, onDeleteDataset }: Datase
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={`Remove "${deleteTarget?.name}"?`}
-        description="This removes the dataset and any linked relationships from this workspace. Your original local file is untouched."
+        description="This removes the dataset and any linked relationships from this session workspace. Your original local file is untouched."
         confirmLabel="Remove Dataset"
         destructive
         onCancel={() => setDeleteTarget(null)}
@@ -442,6 +491,24 @@ export function DatasetsPage({ project, onUploadFiles, onDeleteDataset }: Datase
             const id = deleteTarget.id;
             setDeleteTarget(null);
             await onDeleteDataset(id);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteSampleOpen}
+        title={`Delete all ${sampleDatasetsCount} sample datasets at once?`}
+        description="Removes all preloaded sample datasets, sample relationships, and sample queries from this workspace. Any files you uploaded yourself remain intact."
+        confirmLabel="Delete Sample Data"
+        destructive
+        onCancel={() => setConfirmDeleteSampleOpen(false)}
+        onConfirm={async () => {
+          setConfirmDeleteSampleOpen(false);
+          setDeletingSample(true);
+          try {
+            await onDeleteSampleDatasets();
+          } finally {
+            setDeletingSample(false);
           }
         }}
       />

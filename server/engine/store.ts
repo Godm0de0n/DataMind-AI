@@ -1,5 +1,3 @@
-import fs from 'fs';
-import path from 'path';
 import type {
   ChatMessage,
   DataQualityIssue,
@@ -10,117 +8,75 @@ import type {
   ProjectSummary,
   Relationship,
   SavedQuery,
-} from '../../src/types/analytics';
-import { buildDemoSeedTables } from './demoData';
-import { profileDataset } from './profiler';
-import { discoverRelationships } from './relationshipDetector';
+} from '../../src/types/analytics.ts';
+import { buildDemoSeedTables } from './demoData.ts';
+import { profileDataset } from './profiler.ts';
+import { discoverRelationships } from './relationshipDetector.ts';
 import {
   generateAutoDashboardCharts,
   generateBaselineInsights,
   LocalAnalyticalEngine,
-} from './queryEngine';
+} from './queryEngine.ts';
 
-const DATA_ROOT = path.resolve(process.cwd(), '.datamind-data');
-const PROJECTS_DIR = path.join(DATA_ROOT, 'projects');
-const ROWS_DIR = path.join(DATA_ROOT, 'rows');
-
-function ensureDirs(): void {
-  fs.mkdirSync(PROJECTS_DIR, { recursive: true });
-  fs.mkdirSync(ROWS_DIR, { recursive: true });
-}
+const DEMO_PROJECT_ID = 'demo-retail-commerce';
+const SAMPLE_QUERY_IDS = new Set(['sq-top-customers', 'sq-monthly-trend', 'sq-product-margin']);
 
 /**
- * Path confinement helper to prevent directory traversal on project/dataset IDs.
+ * Strictly in-memory workspace store scoped to a single ephemeral browser session.
+ * Never persists workspaces, datasets, or rows to disk.
  */
-function safeId(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!cleaned) {
-    throw new Error('Invalid identifier.');
-  }
-  return cleaned;
-}
-
-function resolveConfinedPath(baseDir: string, fileName: string): string {
-  const resolved = path.resolve(baseDir, fileName);
-  const normalizedBase = path.resolve(baseDir);
-  if (!resolved.startsWith(normalizedBase + path.sep)) {
-    throw new Error('Access denied: invalid file path.');
-  }
-  return resolved;
-}
-
 export class WorkspaceStore {
   readonly engine = new LocalAnalyticalEngine();
   private projects = new Map<string, ProjectState>();
+  private datasetRows = new Map<string, Record<string, unknown>[]>();
   private qualityIssuesCache = new Map<string, DataQualityIssue[]>();
+  private demoInitialized = false;
 
-  constructor() {
-    ensureDirs();
-    this.loadAllFromDisk();
-  }
-
-  private loadAllFromDisk(): void {
-    try {
-      const files = fs.readdirSync(PROJECTS_DIR).filter((f) => f.endsWith('.json'));
-      for (const file of files) {
-        const fullPath = resolveConfinedPath(PROJECTS_DIR, file);
-        const raw = fs.readFileSync(fullPath, 'utf-8');
-        const parsed = JSON.parse(raw) as ProjectState;
-        if (parsed && parsed.id) {
-          this.projects.set(parsed.id, parsed);
-        }
-      }
-    } catch {
-      // Directory empty or fresh start
-    }
-  }
-
-  private saveProjectToDisk(project: ProjectState): void {
-    ensureDirs();
-    const id = safeId(project.id);
-    const filePath = resolveConfinedPath(PROJECTS_DIR, `${id}.json`);
-    fs.writeFileSync(filePath, JSON.stringify(project, null, 2), 'utf-8');
+  private rowKey(projectId: string, datasetId: string): string {
+    return `${projectId}::${datasetId}`;
   }
 
   saveDatasetRows(projectId: string, datasetId: string, rows: Record<string, unknown>[]): void {
-    ensureDirs();
-    const filePath = resolveConfinedPath(ROWS_DIR, `${safeId(projectId)}__${safeId(datasetId)}.json`);
-    fs.writeFileSync(filePath, JSON.stringify(rows), 'utf-8');
+    this.datasetRows.set(this.rowKey(projectId, datasetId), rows);
   }
 
   loadDatasetRows(projectId: string, datasetId: string): Record<string, unknown>[] {
-    try {
-      const filePath = resolveConfinedPath(ROWS_DIR, `${safeId(projectId)}__${safeId(datasetId)}.json`);
-      if (!fs.existsSync(filePath)) return [];
-      const raw = fs.readFileSync(filePath, 'utf-8');
-      return JSON.parse(raw) as Record<string, unknown>[];
-    } catch {
-      return [];
-    }
+    return this.datasetRows.get(this.rowKey(projectId, datasetId)) ?? [];
   }
 
   deleteDatasetRows(projectId: string, datasetId: string): void {
-    try {
-      const filePath = resolveConfinedPath(ROWS_DIR, `${safeId(projectId)}__${safeId(datasetId)}.json`);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    } catch {
-      // Ignore
-    }
+    this.datasetRows.delete(this.rowKey(projectId, datasetId));
   }
 
-  async ensureDemoProject(): Promise<ProjectState> {
-    const existing = this.projects.get('demo-retail-commerce');
+  /**
+   * Loads the sample workspace ONCE when a fresh session starts.
+   * If the user later deletes sample datasets during the same session,
+   * they stay deleted instead of resurrecting on subsequent requests.
+   */
+  async ensureInitialSampleProject(): Promise<ProjectState | undefined> {
+    if (!this.demoInitialized) {
+      this.demoInitialized = true;
+      return this.createOrResetDemoProject();
+    }
+    const existing = this.projects.get(DEMO_PROJECT_ID);
     if (existing && existing.datasets.length > 0) {
       await this.ensureEngineLoaded(existing.id);
-      return existing;
     }
-    return this.createOrResetDemoProject();
+    return existing;
   }
 
   async createOrResetDemoProject(): Promise<ProjectState> {
-    const projectId = 'demo-retail-commerce';
+    this.demoInitialized = true;
+    const projectId = DEMO_PROJECT_ID;
     const now = new Date().toISOString();
     const seedTables = buildDemoSeedTables();
+
+    // Clear any previous rows belonging to the demo project before reloading
+    for (const key of Array.from(this.datasetRows.keys())) {
+      if (key.startsWith(`${projectId}::`)) {
+        this.datasetRows.delete(key);
+      }
+    }
 
     const datasets: DatasetMeta[] = [];
     const tablesWithRows: { meta: DatasetMeta; rows: Record<string, unknown>[] }[] = [];
@@ -173,7 +129,6 @@ export class WorkspaceStore {
 
     // Discover real statistical relationships via value overlap
     const discovered = discoverRelationships(projectId, tablesWithRows);
-    // Mark primary high-confidence FK relationships as accepted in the sample workspace so the ERD is populated immediately
     for (const rel of discovered) {
       if (rel.confidence >= 85) {
         rel.status = 'accepted';
@@ -270,8 +225,60 @@ ORDER BY net_revenue DESC`,
 
     this.projects.set(projectId, project);
     this.qualityIssuesCache.set(projectId, allIssues);
-    this.saveProjectToDisk(project);
     return project;
+  }
+
+  /**
+   * Removes all sample datasets (isDemo === true) from a project at once,
+   * preserving any user-uploaded datasets in the same workspace.
+   */
+  async deleteAllSampleDatasets(
+    projectId: string
+  ): Promise<{ project: ProjectState; removedCount: number } | undefined> {
+    const project = this.projects.get(projectId);
+    if (!project) return undefined;
+
+    const sampleIds = new Set(project.datasets.filter((d) => d.isDemo).map((d) => d.id));
+    const sampleTables = new Set(project.datasets.filter((d) => d.isDemo).map((d) => d.tableName));
+    const removedCount = sampleIds.size;
+    if (removedCount === 0) {
+      return { project, removedCount: 0 };
+    }
+
+    for (const dsId of sampleIds) {
+      this.deleteDatasetRows(projectId, dsId);
+    }
+
+    project.datasets = project.datasets.filter((d) => !sampleIds.has(d.id));
+    project.relationships = project.relationships.filter(
+      (r) => !sampleIds.has(r.sourceDatasetId) && !sampleIds.has(r.targetDatasetId)
+    );
+    project.savedQueries = project.savedQueries.filter((q) => !SAMPLE_QUERY_IDS.has(q.id));
+    for (const table of sampleTables) {
+      delete project.erdPositions[table];
+    }
+
+    this.invalidateQualityCache(projectId);
+
+    if (project.datasets.length === 0) {
+      project.insights = [];
+      project.relationships = [];
+      project.erdPositions = {};
+      project.chatHistory = [];
+      this.engine.invalidateProject(projectId);
+    } else {
+      await this.reloadProjectEngine(projectId);
+      await this.refreshStatisticalRelationships(projectId);
+      const remainingInsights = await generateBaselineInsights(
+        this.engine,
+        projectId,
+        project.datasets
+      );
+      project.insights = remainingInsights;
+    }
+
+    this.updateProject(project);
+    return { project, removedCount };
   }
 
   listProjects(): ProjectSummary[] {
@@ -299,7 +306,7 @@ ORDER BY net_revenue DESC`,
     const project: ProjectState = {
       id,
       name: name.trim(),
-      description: description.trim() || 'Custom analytics workspace.',
+      description: description.trim() || 'Session-only analytics workspace.',
       isDemo: false,
       createdAt: now,
       updatedAt: now,
@@ -318,14 +325,12 @@ ORDER BY net_revenue DESC`,
       },
     };
     this.projects.set(id, project);
-    this.saveProjectToDisk(project);
     return project;
   }
 
   updateProject(project: ProjectState): void {
     project.updatedAt = new Date().toISOString();
     this.projects.set(project.id, project);
-    this.saveProjectToDisk(project);
   }
 
   async ensureEngineLoaded(projectId: string): Promise<void> {
@@ -343,6 +348,10 @@ ORDER BY net_revenue DESC`,
   async reloadProjectEngine(projectId: string): Promise<void> {
     const project = this.projects.get(projectId);
     if (!project) return;
+    if (project.datasets.length === 0) {
+      this.engine.invalidateProject(projectId);
+      return;
+    }
     const tables = project.datasets.map((meta) => ({
       meta,
       rows: this.loadDatasetRows(projectId, meta.id),
@@ -355,7 +364,7 @@ ORDER BY net_revenue DESC`,
     if (cached) return cached;
 
     const project = this.projects.get(projectId);
-    if (!project) return [];
+    if (!project || project.datasets.length === 0) return [];
 
     const allIssues: DataQualityIssue[] = [];
     for (const ds of project.datasets) {
@@ -461,5 +470,142 @@ ORDER BY net_revenue DESC`,
     const merged = [...newInsights.filter((i) => !existingIds.has(i.id)), ...kept];
     project.insights = merged.slice(0, 20);
     this.updateProject(project);
+  }
+
+  /**
+   * Permanently releases all in-memory workspaces, rows, and SQLite WASM instances.
+   */
+  dispose(): void {
+    for (const projectId of this.projects.keys()) {
+      this.engine.invalidateProject(projectId);
+    }
+    this.projects.clear();
+    this.datasetRows.clear();
+    this.qualityIssuesCache.clear();
+  }
+}
+
+interface SessionEntry {
+  store: WorkspaceStore;
+  lastAccessedAt: number;
+}
+
+/**
+ * Isolates ephemeral in-memory WorkspaceStore instances per browser session ID,
+ * with automatic idle TTL eviction and explicit teardown when a session ends.
+ */
+export class SessionStoreManager {
+  private sessions = new Map<string, SessionEntry>();
+  private initPromises = new Map<string, Promise<WorkspaceStore>>();
+  private readonly ttlMs: number;
+  private readonly maxSessions: number;
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options?: { ttlMs?: number; maxSessions?: number; sweepIntervalMs?: number }) {
+    this.ttlMs = options?.ttlMs ?? 60 * 60 * 1000; // 60 minutes idle expiry
+    this.maxSessions = options?.maxSessions ?? 50;
+    const sweepMs = options?.sweepIntervalMs ?? 5 * 60 * 1000;
+    if (sweepMs > 0) {
+      this.sweepTimer = setInterval(() => this.pruneExpired(), sweepMs);
+      this.sweepTimer.unref();
+    }
+  }
+
+  normalizeSessionId(raw: string | undefined | null): string {
+    if (typeof raw === 'string') {
+      const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+      if (cleaned.length >= 6) {
+        return cleaned;
+      }
+    }
+    return 'default-ephemeral-session';
+  }
+
+  hasSession(sessionId: string): boolean {
+    const id = this.normalizeSessionId(sessionId);
+    return this.sessions.has(id);
+  }
+
+  getActiveSessionCount(): number {
+    return this.sessions.size;
+  }
+
+  pruneExpired(now = Date.now()): number {
+    let evicted = 0;
+    for (const [id, entry] of this.sessions.entries()) {
+      if (now - entry.lastAccessedAt > this.ttlMs) {
+        entry.store.dispose();
+        this.sessions.delete(id);
+        evicted++;
+      }
+    }
+    return evicted;
+  }
+
+  async getOrCreateSession(rawSessionId: string | undefined | null): Promise<WorkspaceStore> {
+    const sessionId = this.normalizeSessionId(rawSessionId);
+    const now = Date.now();
+    this.pruneExpired(now);
+
+    const existing = this.sessions.get(sessionId);
+    if (existing) {
+      existing.lastAccessedAt = now;
+      return existing.store;
+    }
+
+    const inFlight = this.initPromises.get(sessionId);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const initPromise = (async () => {
+      // Evict oldest session if at memory capacity
+      if (this.sessions.size >= this.maxSessions) {
+        let oldestId: string | null = null;
+        let oldestTs = Infinity;
+        for (const [id, entry] of this.sessions.entries()) {
+          if (entry.lastAccessedAt < oldestTs) {
+            oldestTs = entry.lastAccessedAt;
+            oldestId = id;
+          }
+        }
+        if (oldestId) {
+          this.sessions.get(oldestId)?.store.dispose();
+          this.sessions.delete(oldestId);
+        }
+      }
+
+      const store = new WorkspaceStore();
+      await store.ensureInitialSampleProject();
+      this.sessions.set(sessionId, { store, lastAccessedAt: Date.now() });
+      return store;
+    })();
+
+    this.initPromises.set(sessionId, initPromise);
+    try {
+      return await initPromise;
+    } finally {
+      this.initPromises.delete(sessionId);
+    }
+  }
+
+  destroySession(rawSessionId: string | undefined | null): boolean {
+    const sessionId = this.normalizeSessionId(rawSessionId);
+    const existing = this.sessions.get(sessionId);
+    if (!existing) return false;
+    existing.store.dispose();
+    this.sessions.delete(sessionId);
+    return true;
+  }
+
+  disposeAll(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    for (const entry of this.sessions.values()) {
+      entry.store.dispose();
+    }
+    this.sessions.clear();
   }
 }

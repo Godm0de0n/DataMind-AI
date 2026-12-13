@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RotateCcw, Sun, Moon, Shield, Database } from 'lucide-react';
+import { RotateCcw, Sun, Moon, Shield, Database, Trash2 } from 'lucide-react';
 import type { ProjectState } from '../types/analytics';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
@@ -8,6 +8,8 @@ interface SettingsPageProps {
   darkMode: boolean;
   onToggleTheme: () => void;
   onResetDemo: () => Promise<void>;
+  onDeleteSampleDatasets: () => Promise<void>;
+  onClearSession: () => Promise<void>;
 }
 
 export function SettingsPage({
@@ -15,9 +17,17 @@ export function SettingsPage({
   darkMode,
   onToggleTheme,
   onResetDemo,
+  onDeleteSampleDatasets,
+  onClearSession,
 }: SettingsPageProps) {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [confirmDeleteSampleOpen, setConfirmDeleteSampleOpen] = useState(false);
+  const [confirmClearSessionOpen, setConfirmClearSessionOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [deletingSample, setDeletingSample] = useState(false);
+  const [clearingSession, setClearingSession] = useState(false);
+
+  const sampleCount = project.datasets.filter((d) => d.isDemo).length;
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -26,8 +36,8 @@ export function SettingsPage({
           Settings
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Configure workspace appearance, review analytical engine architecture, and manage sample
-          workspace state.
+          Configure workspace appearance, review analytical engine architecture, and manage your
+          ephemeral session state.
         </p>
       </div>
 
@@ -77,7 +87,7 @@ export function SettingsPage({
         <div className="flex items-center gap-2">
           <Database className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Query Engine & Dialect Abstraction
+            Query Engine &amp; Dialect Abstraction
           </h2>
         </div>
 
@@ -108,11 +118,15 @@ export function SettingsPage({
         <div className="flex items-center gap-2">
           <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Data Governance & Security Guardrails
+            Session Privacy &amp; Governance
           </h2>
         </div>
 
         <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-400 list-disc list-inside leading-relaxed">
+          <li>
+            Session-limited storage: workspaces and uploaded datasets live strictly in memory for your
+            active browser session and are never saved to disk. Closing or clearing your session removes all data permanently.
+          </li>
           <li>
             Read-only SQL execution enforced on the backend: only single <span className="font-mono">SELECT</span>,{' '}
             <span className="font-mono">WITH</span>, and <span className="font-mono">EXPLAIN</span> statements are permitted.
@@ -123,41 +137,94 @@ export function SettingsPage({
           <li>
             Upload limits: up to 10 files per batch, 25 MB per file, validated extensions (CSV, Parquet, JSON, XML, XLSX, XLS).
           </li>
-          <li>
-            Original uploaded data is immutable; all metadata corrections are layered separately in Review &amp; Refine.
-          </li>
         </ul>
       </section>
 
-      {/* Demo Workspace Reset */}
+      {/* Sample Dataset Management */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="max-w-xl">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Reset Retail Commerce Sample Workspace
+            Sample Dataset Management
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Restore the original Customers, Products, Orders, and Payments sample datasets,
-            relationships, and saved SQL queries.
+            Each fresh session starts with the Retail Commerce sample dataset (Customers, Products,
+            Orders, Payments). You can remove all sample tables at once or reload them anytime during this session.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {sampleCount > 0 && (
+            <button
+              type="button"
+              disabled={deletingSample}
+              onClick={() => setConfirmDeleteSampleOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{deletingSample ? 'Deleting...' : `Delete Sample Data (${sampleCount})`}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={resetting}
+            onClick={() => setConfirmResetOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>
+              {resetting ? 'Loading...' : sampleCount > 0 ? 'Reset Sample Data' : 'Load Sample Data'}
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {/* End / Clear Session */}
+      <section className="rounded-xl border border-red-200/80 dark:border-red-900/50 bg-white dark:bg-slate-900 p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="max-w-xl">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Clear Current Session
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Immediately purge all workspaces, uploaded datasets, saved queries, chat messages, and
+            metadata edits from memory and start a brand-new session.
           </p>
         </div>
 
         <button
           type="button"
-          disabled={resetting}
-          onClick={() => setConfirmResetOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+          disabled={clearingSession}
+          onClick={() => setConfirmClearSessionOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium transition-colors disabled:opacity-50"
         >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>{resetting ? 'Resetting...' : 'Reset Sample Data'}</span>
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>{clearingSession ? 'Clearing Session...' : 'Clear Session'}</span>
         </button>
       </section>
 
       <ConfirmDialog
-        open={confirmResetOpen}
-        title="Reset Retail Commerce Demo workspace?"
-        description="Any edits, uploaded files, or chat messages added to the sample workspace will be reset to the initial four retail tables."
-        confirmLabel="Reset Sample Workspace"
+        open={confirmDeleteSampleOpen}
+        title={`Delete all ${sampleCount} sample datasets?`}
+        description="Removes all preloaded sample datasets, sample relationships, and sample queries from this workspace at once."
+        confirmLabel="Delete Sample Data"
         destructive
+        onCancel={() => setConfirmDeleteSampleOpen(false)}
+        onConfirm={async () => {
+          setConfirmDeleteSampleOpen(false);
+          setDeletingSample(true);
+          try {
+            await onDeleteSampleDatasets();
+          } finally {
+            setDeletingSample(false);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title={sampleCount > 0 ? 'Reset Retail Commerce sample dataset?' : 'Load Retail Commerce sample dataset?'}
+        description="Loads the four interconnected retail tables (Customers, Products, Orders, Payments) into this session workspace."
+        confirmLabel={sampleCount > 0 ? 'Reset Sample Data' : 'Load Sample Data'}
+        destructive={sampleCount > 0}
         onCancel={() => setConfirmResetOpen(false)}
         onConfirm={async () => {
           setConfirmResetOpen(false);
@@ -166,6 +233,24 @@ export function SettingsPage({
             await onResetDemo();
           } finally {
             setResetting(false);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmClearSessionOpen}
+        title="Clear this session?"
+        description="Every workspace, uploaded dataset, chat message, and SQL query in this session will be permanently erased from memory."
+        confirmLabel="Clear Session"
+        destructive
+        onCancel={() => setConfirmClearSessionOpen(false)}
+        onConfirm={async () => {
+          setConfirmClearSessionOpen(false);
+          setClearingSession(true);
+          try {
+            await onClearSession();
+          } finally {
+            setClearingSession(false);
           }
         }}
       />

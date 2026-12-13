@@ -17,8 +17,10 @@ import {
   X,
   Plus,
   FolderKanban,
+  Trash2,
 } from 'lucide-react';
 import type { NavigationView, ProjectState, ProjectSummary } from '../../types/analytics';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 
 interface AppShellProps {
   activeView: NavigationView;
@@ -27,6 +29,7 @@ interface AppShellProps {
   currentProject: ProjectState | null;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, description: string) => Promise<void>;
+  onClearSession: () => Promise<void>;
   darkMode: boolean;
   onToggleTheme: () => void;
   children: ReactNode;
@@ -52,17 +55,21 @@ export function AppShell({
   currentProject,
   onSelectProject,
   onCreateProject,
+  onClearSession,
   darkMode,
   onToggleTheme,
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [clearSessionOpen, setClearSessionOpen] = useState(false);
+  const [clearingSession, setClearingSession] = useState(false);
   const [projName, setProjName] = useState('');
   const [projDesc, setProjDesc] = useState('');
   const [creating, setCreating] = useState(false);
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeView)?.label ?? 'Overview';
+  const hasSampleDatasets = Boolean(currentProject?.datasets.some((d) => d.isDemo));
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,16 +176,27 @@ export function AppShell({
       </nav>
 
       {/* Subtle footer controls */}
-      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-        <span>{currentProject?.isDemo ? 'Sample workspace' : 'Custom workspace'}</span>
+      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex items-center justify-between gap-2">
+          <span>Session-only · Not saved</span>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors"
+          >
+            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            <span>{darkMode ? 'Light' : 'Dark'}</span>
+          </button>
+        </div>
         <button
           type="button"
-          onClick={onToggleTheme}
-          aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors"
+          disabled={clearingSession}
+          onClick={() => setClearSessionOpen(true)}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors disabled:opacity-50"
         >
-          {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          <span>{darkMode ? 'Light' : 'Dark'}</span>
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>{clearingSession ? 'Clearing Session...' : 'Clear Session'}</span>
         </button>
       </div>
     </div>
@@ -227,7 +245,7 @@ export function AppShell({
               <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {activeNavLabel}
               </span>
-              {currentProject?.isDemo && (
+              {hasSampleDatasets && (
                 <span className="hidden md:inline text-xs text-amber-700 dark:text-amber-400 font-medium">
                   · Sample Data
                 </span>
@@ -347,6 +365,23 @@ export function AppShell({
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={clearSessionOpen}
+        title="Clear this session?"
+        description="All workspaces, uploaded datasets, SQL queries, chat history, and edits in this session will be permanently deleted from memory. Nothing is saved."
+        confirmLabel="Clear Session"
+        destructive
+        onCancel={() => setClearSessionOpen(false)}
+        onConfirm={async () => {
+          setClearSessionOpen(false);
+          setClearingSession(true);
+          try {
+            await onClearSession();
+          } finally {
+            setClearingSession(false);
+          }
+        }}
+      />
     </div>
   );
 }

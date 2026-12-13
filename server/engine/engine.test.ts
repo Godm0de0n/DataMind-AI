@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'fs';
+import path from 'path';
 import * as XLSX from 'xlsx';
-import { validateReadOnlySql, sanitizeTableName } from './sqlGuard';
-import { parseDatasetBuffer } from './fileParser';
-import { profileDataset } from './profiler';
-import { discoverRelationships } from './relationshipDetector';
-import { LocalAnalyticalEngine } from './queryEngine';
-import { buildDemoSeedTables } from './demoData';
-import type { DatasetMeta } from '../../src/types/analytics';
+import { validateReadOnlySql, sanitizeTableName } from './sqlGuard.ts';
+import { parseDatasetBuffer } from './fileParser.ts';
+import { profileDataset } from './profiler.ts';
+import { discoverRelationships } from './relationshipDetector.ts';
+import { LocalAnalyticalEngine } from './queryEngine.ts';
+import { buildDemoSeedTables } from './demoData.ts';
+import { SessionStoreManager } from './store.ts';
+import type { DatasetMeta } from '../../src/types/analytics.ts';
 
 test('sqlGuard permits valid SELECT and WITH read-only queries', () => {
   const r1 = validateReadOnlySql('SELECT customer_id, SUM(total_amount) FROM orders GROUP BY customer_id;');
@@ -197,3 +200,112 @@ test('LocalAnalyticalEngine executes real analytical SQL joins and aggregations'
 
   await assert.rejects(() => engine.executeReadOnlySql('p1', 'DROP TABLE orders'), /blocked|read-only/i);
 });
+
+test('SessionStoreManager isolates sessions strictly in memory with zero disk persistence and wipes all data on destroy', async () => {
+  const manager = new SessionStoreManager({ ttlMs: 10_000, sweepIntervalMs: 0 });
+  try {
+    const storeA = await manager.getOrCreateSession('sess-alpha-111');
+    const storeB = await manager.getOrCreateSession('sess-beta-222');
+
+    // Fresh sessions start with only the sample workspace
+    assert.equal(storeA.listProjects().length, 1);
+    assert.equal(storeA.listProjects()[0].id, 'demo-retail-commerce');
+    assert.equal(storeB.listProjects().length, 1);
+
+    // Mutate Session A with a custom workspace and dataset rows
+    const customProj = storeA.createProject('Secret Session A', 'Transient workspace');
+    storeA.saveDatasetRows(customProj.id, 'ds-custom', [{ id: 1, val: 'ephemeral' }]);
+    assert.equal(storeA.listProjects().length, 2);
+
+    // Session B must not see Session A's workspace
+    assert.equal(storeB.listProjects().length, 1);
+
+    // Zero disk persistence: .datamind-data directory must never be created
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), '.datamind-data')), false);
+
+    // Destroy Session A: everything is permanently removed
+    const destroyed = manager.destroySession('sess-alpha-111');
+    assert.equal(destroyed, true);
+    assert.equal(manager.hasSession('sess-alpha-111'), false);
+    assert.equal(storeA.listProjects().length, 0);
+    assert.equal(storeA.loadDatasetRows(customProj.id, 'ds-custom').length, 0);
+
+    // Reopening a session starts clean with ONLY the sample workspace
+    const storeAFresh = await manager.getOrCreateSession('sess-alpha-111');
+    assert.equal(storeAFresh.listProjects().length, 1);
+    assert.equal(storeAFresh.listProjects()[0].id, 'demo-retail-commerce');
+  } finally {
+    manager.disposeAll();
+  }
+});
+
+test('deleteAllSampleDatasets removes all sample datasets at once without resurrecting them and preserves user datasets', async () => {
+  const manager = new SessionStoreManager({ ttlMs: 60_000, sweepIntervalMs: 0 });
+  try {
+    const store = await manager.getOrCreateSession('sess-sample-del-333');
+    const demo = store.getProject('demo-retail-commerce');
+    assert.ok(demo);
+    assert.equal(demo.datasets.length, 4);
+
+    // Delete all 4 sample datasets at once
+    const result = await store.deleteAllSampleDatasets('demo-retail-commerce');
+    assert.ok(result);
+    assert.equal(result.removedCount, 4);
+    assert.equal(result.project.datasets.length, 0);
+    assert.equal(result.project.relationships.length, 0);
+    assert.equal(result.project.insights.length, 0);
+    assert.equal(result.project.savedQueries.length, 0);
+    assert.equal(store.engine.hasProjectLoaded('demo-retail-commerce'), false);
+
+    // Subsequent ensureInitialSampleProject call in the same session MUST NOT resurrect deleted sample data
+    const afterCheck = await store.ensureInitialSampleProject();
+    assert.ok(afterCheck);
+    assert.equal(afterCheck.datasets.length, 0);
+
+    // Reloading sample data explicitly works, and deleting sample data preserves a user-uploaded dataset
+    await store.createOrResetDemoProject();
+    const refreshed = store.getProject('demo-retail-commerce')!;
+    const userRows = [{ sku: 'U-1', revenue: 420 }];
+    const userProf = profileDataset('ds-user-1', 'user_sales', ['sku', 'revenue'], userRows);
+    const userMeta: DatasetMeta = {
+      id: 'ds-user-1',
+      projectId: 'demo-retail-commerce',
+      name: 'User Sales',
+      tableName: 'user_sales',
+      originalFileName: 'user_sales.csv',
+      format: 'csv',
+      sizeBytes: 64,
+      rowCount: 1,
+      columnCount: 2,
+      missingValuesCount: 0,
+      duplicateRowsCount: 0,
+      duplicateColumns: [],
+      qualityScore: 100,
+      status: 'ready',
+      isDemo: false,
+      uploadedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      columns: userProf.columns,
+      previewRows: userRows,
+    };
+    refreshed.datasets.push(userMeta);
+    store.saveDatasetRows('demo-retail-commerce', userMeta.id, userRows);
+    await store.reloadProjectEngine('demo-retail-commerce');
+
+    const partialResult = await store.deleteAllSampleDatasets('demo-retail-commerce');
+    assert.ok(partialResult);
+    assert.equal(partialResult.removedCount, 4);
+    assert.equal(partialResult.project.datasets.length, 1);
+    assert.equal(partialResult.project.datasets[0].id, 'ds-user-1');
+
+    // User table remains queryable in SQL engine
+    const sqlRes = await store.engine.executeReadOnlySql(
+      'demo-retail-commerce',
+      'SELECT COUNT(*) AS cnt FROM user_sales'
+    );
+    assert.equal(sqlRes.rows[0].cnt, 1);
+  } finally {
+    manager.disposeAll();
+  }
+});
+

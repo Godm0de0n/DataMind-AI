@@ -3,7 +3,7 @@ import type {
   DataQualityIssue,
   DatasetMeta,
   InferredColumnType,
-} from '../../src/types/analytics';
+} from '../../src/types/analytics.ts';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;

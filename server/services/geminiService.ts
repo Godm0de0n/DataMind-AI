@@ -9,7 +9,7 @@ import type {
   InsightItem,
   ProjectState,
   Relationship,
-} from '../../src/types/analytics';
+} from '../../src/types/analytics.ts';
 
 const MODEL_FAST = 'gemini-4-hydrogen';
 const MODEL_REASONING = 'gemini-4-hydrogen';

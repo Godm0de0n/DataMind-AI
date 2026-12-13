@@ -1,8 +1,7 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import type {
   ChatMessage,
   DatasetMeta,
@@ -11,12 +10,12 @@ import type {
   RelationshipCardinality,
   RelationshipStatus,
   SavedQuery,
-} from './src/types/analytics';
-import { parseDatasetBuffer } from './server/engine/fileParser';
-import { profileDataset } from './server/engine/profiler';
-import { generateBaselineInsights } from './server/engine/queryEngine';
-import { sanitizeTableName } from './server/engine/sqlGuard';
-import { WorkspaceStore } from './server/engine/store';
+} from './src/types/analytics.ts';
+import { parseDatasetBuffer } from './server/engine/fileParser.ts';
+import { profileDataset } from './server/engine/profiler.ts';
+import { generateBaselineInsights } from './server/engine/queryEngine.ts';
+import { sanitizeTableName } from './server/engine/sqlGuard.ts';
+import { SessionStoreManager, type WorkspaceStore } from './server/engine/store.ts';
 import {
   enhanceRelationshipsWithGemini,
   explainSqlQuery,
@@ -29,7 +28,7 @@ import {
   planDataChatQuery,
   suggestSqlFix,
   synthesizeGroundedAnswer,
-} from './server/services/geminiService';
+} from './server/services/geminiService.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB per file
@@ -51,33 +50,63 @@ const upload = multer({
   },
 });
 
-const store = new WorkspaceStore();
+const sessionManager = new SessionStoreManager();
+
+function getSessionStore(res: Response): WorkspaceStore {
+  return res.locals.store as WorkspaceStore;
+}
 
 async function bootstrap() {
-  // Ensure the interconnected demo workspace exists and is loaded
-  await store.ensureDemoProject();
-
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
-  // Health & engine status
+  // Health & engine status (does not allocate a session)
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
-      engine: store.engine.engineName,
-      dialect: store.engine.dialect,
+      engine: 'SQLite WASM Analytical Engine',
+      dialect: 'SQLite / ANSI SQL',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+      sessionOnly: true,
     });
   });
 
-  // List projects
-  app.get('/api/projects', async (_req: Request, res: Response) => {
-    await store.ensureDemoProject();
+  // Explicitly destroy an ephemeral session (wipes all workspaces, datasets, rows, and SQL DBs)
+  app.delete('/api/session', (req: Request, res: Response) => {
+    const rawId = req.header('x-session-id') ?? (typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined);
+    const cleared = sessionManager.destroySession(rawId);
+    res.json({ cleared });
+  });
+
+  app.post('/api/session/clear', (req: Request, res: Response) => {
+    const bodySessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const rawId = req.header('x-session-id') ?? bodySessionId;
+    const cleared = sessionManager.destroySession(rawId);
+    res.json({ cleared });
+  });
+
+  // Attach isolated, ephemeral in-memory WorkspaceStore per browser session
+  app.use('/api/projects', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const sessionId = sessionManager.normalizeSessionId(req.header('x-session-id'));
+      const store = await sessionManager.getOrCreateSession(sessionId);
+      res.locals.sessionId = sessionId;
+      res.locals.store = store;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // List projects in the active session
+  app.get('/api/projects', (_req: Request, res: Response) => {
+    const store = getSessionStore(res);
     res.json({ projects: store.listProjects() });
   });
 
-  // Create new project
+  // Create new ephemeral project in the active session
   app.post('/api/projects', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { name, description } = req.body as { name?: string; description?: string };
     if (!name || !name.trim()) {
       res.status(400).json({ error: 'Project name is required.' });
@@ -89,6 +118,7 @@ async function bootstrap() {
 
   // Get full project state + auto-generated dashboard charts
   app.get('/api/projects/:projectId', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -101,8 +131,9 @@ async function bootstrap() {
     res.json({ project, charts, qualityIssues });
   });
 
-  // Reset Demo Workspace
+  // Reset / reload sample workspace in the active session
   app.post('/api/projects/demo/reset', async (_req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const project = await store.createOrResetDemoProject();
     const charts = await store.getDashboardCharts(project.id);
     const qualityIssues = store.getProjectQualityIssues(project.id);
@@ -118,6 +149,8 @@ async function bootstrap() {
         return;
       }
 
+      const store = getSessionStore(res);
+      const sessionId = String(res.locals.sessionId ?? '');
       const { projectId } = req.params;
       const replaceDatasetId = typeof req.body?.replaceDatasetId === 'string' ? req.body.replaceDatasetId : undefined;
       const project = store.getProject(projectId);
@@ -202,6 +235,7 @@ async function bootstrap() {
           if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
             void interpretDatasetSchema(meta)
               .then((aiInterp) => {
+                if (!sessionManager.hasSession(sessionId)) return;
                 const liveProject = store.getProject(projectId);
                 const liveDs = liveProject?.datasets.find((d) => d.id === datasetId);
                 if (!liveProject || !liveDs) return;
@@ -252,8 +286,28 @@ async function bootstrap() {
     });
   });
 
-  // Delete a dataset
+  // Delete ALL sample datasets in a project at once
+  app.delete('/api/projects/:projectId/datasets/sample', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
+    const { projectId } = req.params;
+    const result = await store.deleteAllSampleDatasets(projectId);
+    if (!result) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const charts = await store.getDashboardCharts(projectId);
+    const qualityIssues = store.getProjectQualityIssues(projectId);
+    res.json({
+      removedCount: result.removedCount,
+      project: result.project,
+      charts,
+      qualityIssues,
+    });
+  });
+
+  // Delete a single dataset
   app.delete('/api/projects/:projectId/datasets/:datasetId', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, datasetId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -267,10 +321,18 @@ async function bootstrap() {
       return;
     }
 
+    const removedDs = project.datasets.find((d) => d.id === datasetId);
     project.datasets = project.datasets.filter((d) => d.id !== datasetId);
     project.relationships = project.relationships.filter(
       (r) => r.sourceDatasetId !== datasetId && r.targetDatasetId !== datasetId
     );
+    if (removedDs) {
+      delete project.erdPositions[removedDs.tableName];
+    }
+    if (project.datasets.length === 0) {
+      project.insights = [];
+      project.erdPositions = {};
+    }
     store.deleteDatasetRows(projectId, datasetId);
     store.invalidateQualityCache(projectId);
     await store.reloadProjectEngine(projectId);
@@ -283,6 +345,7 @@ async function bootstrap() {
 
   // Paginated dataset rows preview (keeps full dataset off browser memory)
   app.get('/api/projects/:projectId/datasets/:datasetId/rows', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, datasetId } = req.params;
     const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
     const limit = Math.min(200, Math.max(1, Number(req.query.limit ?? 50) || 50));
@@ -310,6 +373,7 @@ async function bootstrap() {
 
   // Execute read-only SQL query
   app.post('/api/projects/:projectId/sql/execute', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { sql } = req.body as { sql?: string };
     const project = store.getProject(projectId);
@@ -330,6 +394,7 @@ async function bootstrap() {
 
   // Natural Language to SQL via Gemini
   app.post('/api/projects/:projectId/sql/generate', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { prompt } = req.body as { prompt?: string };
     const project = store.getProject(projectId);
@@ -353,6 +418,7 @@ async function bootstrap() {
 
   // Explain SQL via Gemini
   app.post('/api/projects/:projectId/sql/explain', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { sql } = req.body as { sql?: string };
     const project = store.getProject(projectId);
@@ -376,6 +442,7 @@ async function bootstrap() {
 
   // Suggest SQL Fix via Gemini
   app.post('/api/projects/:projectId/sql/fix', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { sql, errorMessage } = req.body as { sql?: string; errorMessage?: string };
     const project = store.getProject(projectId);
@@ -399,6 +466,7 @@ async function bootstrap() {
 
   // Save & delete Saved Queries
   app.post('/api/projects/:projectId/saved-queries', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { name, description, sql, lastRunMs } = req.body as {
       name?: string;
@@ -433,6 +501,7 @@ async function bootstrap() {
   });
 
   app.delete('/api/projects/:projectId/saved-queries/:queryId', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, queryId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -446,6 +515,7 @@ async function bootstrap() {
 
   // Grounded AI Data Chat (Workflow B: Plan SQL -> Execute Real SQL -> Synthesize Answer)
   app.post('/api/projects/:projectId/chat', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { question } = req.body as { question?: string };
     const project = store.getProject(projectId);
@@ -548,6 +618,7 @@ async function bootstrap() {
   });
 
   app.delete('/api/projects/:projectId/chat', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -561,6 +632,7 @@ async function bootstrap() {
 
   // Discover / AI-Enhance Relationships
   app.post('/api/projects/:projectId/relationships/discover', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { useGemini = true } = req.body as { useGemini?: boolean };
     const project = store.getProject(projectId);
@@ -598,6 +670,7 @@ async function bootstrap() {
 
   // Update Relationship (accept, reject, verify, edit cardinality/explanation)
   app.patch('/api/projects/:projectId/relationships/:relId', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, relId } = req.params;
     const { status, cardinality, userExplanation, notes } = req.body as {
       status?: RelationshipStatus;
@@ -665,6 +738,7 @@ async function bootstrap() {
 
   // Manually create Relationship (validated against actual data overlap!)
   app.post('/api/projects/:projectId/relationships', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const {
       sourceDatasetId,
@@ -755,6 +829,7 @@ async function bootstrap() {
 
   // Delete Relationship
   app.delete('/api/projects/:projectId/relationships/:relId', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, relId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -768,6 +843,7 @@ async function bootstrap() {
 
   // Save ERD node positions
   app.put('/api/projects/:projectId/erd/positions', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { positions } = req.body as { positions?: Record<string, { x: number; y: number }> };
     const project = store.getProject(projectId);
@@ -784,6 +860,7 @@ async function bootstrap() {
 
   // Generate AI Insights grounded in real SQL aggregates
   app.post('/api/projects/:projectId/insights/generate', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -834,6 +911,7 @@ async function bootstrap() {
 
   // Edit an insight in Review & Refine
   app.patch('/api/projects/:projectId/insights/:insightId', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, insightId } = req.params;
     const { userEditedSummary, notes } = req.body as { userEditedSummary?: string; notes?: string };
     const project = store.getProject(projectId);
@@ -867,6 +945,7 @@ async function bootstrap() {
 
   // AI Data Quality Recommendations
   app.post('/api/projects/:projectId/quality/recommendations', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const project = store.getProject(projectId);
     if (!project) {
@@ -885,6 +964,7 @@ async function bootstrap() {
 
   // Update Dataset or Column Metadata (Review & Refine Studio)
   app.patch('/api/projects/:projectId/metadata/dataset/:datasetId', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId, datasetId } = req.params;
     const { userDescription, notes } = req.body as { userDescription?: string; notes?: string };
     const project = store.getProject(projectId);
@@ -920,6 +1000,7 @@ async function bootstrap() {
   app.patch(
     '/api/projects/:projectId/metadata/dataset/:datasetId/column/:columnName',
     async (req: Request, res: Response) => {
+      const store = getSessionStore(res);
       const { projectId, datasetId, columnName } = req.params;
       const { userDescription, userCorrectedType, dataDictionaryTerm, notes } = req.body as {
         userDescription?: string;
@@ -989,6 +1070,7 @@ async function bootstrap() {
 
   // "Teach Gemini" natural-language metadata correction endpoint
   app.post('/api/projects/:projectId/metadata/teach', async (req: Request, res: Response) => {
+    const store = getSessionStore(res);
     const { projectId } = req.params;
     const { instruction } = req.body as { instruction?: string };
     const project = store.getProject(projectId);
@@ -1110,6 +1192,7 @@ async function bootstrap() {
 
   // Mount Vite middleware in dev or serve static dist in production
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

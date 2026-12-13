@@ -5,8 +5,8 @@ import type {
   InferredColumnType,
   InsightItem,
   SqlExecutionResult,
-} from '../../src/types/analytics';
-import { quoteIdentifier, validateReadOnlySql } from './sqlGuard';
+} from '../../src/types/analytics.ts';
+import { quoteIdentifier, validateReadOnlySql } from './sqlGuard.ts';
 
 /**
  * Pluggable Query Engine Adapter interface.

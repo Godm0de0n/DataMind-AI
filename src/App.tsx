@@ -151,6 +151,51 @@ export default function App() {
     }
   };
 
+  const handleDeleteSampleDatasets = async () => {
+    if (!project) return;
+    try {
+      const res = await api.deleteSampleDatasets(project.id);
+      setProject(res.project);
+      setCharts(res.charts);
+      setQualityIssues(res.qualityIssues);
+      const listRes = await api.listProjects();
+      setProjects(listRes.projects);
+      addToast(
+        'info',
+        `Removed ${res.removedCount} sample dataset${res.removedCount === 1 ? '' : 's'}`,
+        'Workspace is now clear for your own files.'
+      );
+    } catch (err) {
+      addToast('error', 'Failed to delete sample datasets', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  const handleClearSession = async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      await api.clearSession();
+      const listRes = await api.listProjects();
+      setProjects(listRes.projects);
+      const initialId = listRes.projects[0]?.id ?? 'demo-retail-commerce';
+      const projRes = await api.getProject(initialId);
+      setProject(projRes.project);
+      setCharts(projRes.charts);
+      setQualityIssues(projRes.qualityIssues);
+      setPendingSql(undefined);
+      setActiveView('overview');
+      addToast(
+        'info',
+        'Session cleared',
+        'All previous workspaces and datasets were permanently wiped. Started a fresh sample session.'
+      );
+    } catch (err) {
+      addToast('error', 'Failed to clear session', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleGenerateInsights = async () => {
     if (!project) return;
     try {
@@ -171,7 +216,7 @@ export default function App() {
       const listRes = await api.listProjects();
       setProjects(listRes.projects);
       setActiveView('overview');
-      addToast('success', 'Sample workspace restored');
+      addToast('success', 'Sample dataset loaded');
     } catch (err) {
       addToast('error', 'Reset failed', err instanceof Error ? err.message : undefined);
     }
@@ -202,6 +247,7 @@ export default function App() {
       currentProject={project}
       onSelectProject={(id) => loadProject(id)}
       onCreateProject={handleCreateProject}
+      onClearSession={handleClearSession}
       darkMode={darkMode}
       onToggleTheme={() => setDarkMode((d) => !d)}
     >
@@ -242,6 +288,8 @@ export default function App() {
               onNavigate={setActiveView}
               onOpenSql={handleOpenSql}
               onGenerateInsights={handleGenerateInsights}
+              onDeleteSampleDatasets={handleDeleteSampleDatasets}
+              onReloadSample={handleResetDemo}
             />
           )}
 
@@ -250,6 +298,8 @@ export default function App() {
               project={project}
               onUploadFiles={handleUploadFiles}
               onDeleteDataset={handleDeleteDataset}
+              onDeleteSampleDatasets={handleDeleteSampleDatasets}
+              onReloadSample={handleResetDemo}
             />
           )}
 
@@ -324,6 +374,8 @@ export default function App() {
               darkMode={darkMode}
               onToggleTheme={() => setDarkMode((d) => !d)}
               onResetDemo={handleResetDemo}
+              onDeleteSampleDatasets={handleDeleteSampleDatasets}
+              onClearSession={handleClearSession}
             />
           )}
         </>
