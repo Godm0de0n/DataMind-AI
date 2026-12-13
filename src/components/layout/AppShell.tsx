@@ -29,6 +29,7 @@ interface AppShellProps {
   currentProject: ProjectState | null;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, description: string) => Promise<void>;
+  onDeleteProject: (projectId: string) => Promise<void>;
   onClearSession: () => Promise<void>;
   darkMode: boolean;
   onToggleTheme: () => void;
@@ -55,6 +56,7 @@ export function AppShell({
   currentProject,
   onSelectProject,
   onCreateProject,
+  onDeleteProject,
   onClearSession,
   darkMode,
   onToggleTheme,
@@ -62,6 +64,8 @@ export function AppShell({
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
   const [clearSessionOpen, setClearSessionOpen] = useState(false);
   const [clearingSession, setClearingSession] = useState(false);
   const [projName, setProjName] = useState('');
@@ -128,18 +132,32 @@ export function AppShell({
             New
           </button>
         </div>
-        <select
-          id="workspace-select"
-          value={currentProject?.id ?? ''}
-          onChange={(e) => onSelectProject(e.target.value)}
-          className="w-full text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-1.5">
+          <select
+            id="workspace-select"
+            value={currentProject?.id ?? ''}
+            onChange={(e) => onSelectProject(e.target.value)}
+            className="flex-1 min-w-0 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          {currentProject && !currentProject.isDemo && (
+            <button
+              type="button"
+              disabled={deletingProject}
+              onClick={() => setDeleteProjectOpen(true)}
+              aria-label={`Delete workspace ${currentProject.name}`}
+              title={`Delete workspace ${currentProject.name}`}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0 disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
         {currentProject && (
           <p className="mt-1.5 px-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {currentProject.datasets.length} datasets ·{' '}
@@ -365,6 +383,26 @@ export function AppShell({
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={deleteProjectOpen && Boolean(currentProject && !currentProject.isDemo)}
+        title={`Delete workspace "${currentProject?.name}"?`}
+        description="This immediately removes the workspace and all datasets, queries, and chat history inside it from memory."
+        confirmLabel="Delete Workspace"
+        destructive
+        onCancel={() => setDeleteProjectOpen(false)}
+        onConfirm={async () => {
+          if (!currentProject) return;
+          const targetId = currentProject.id;
+          setDeleteProjectOpen(false);
+          setDeletingProject(true);
+          try {
+            await onDeleteProject(targetId);
+          } finally {
+            setDeletingProject(false);
+          }
+        }}
+      />
+
       <ConfirmDialog
         open={clearSessionOpen}
         title="Clear this session?"

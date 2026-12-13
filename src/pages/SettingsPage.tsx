@@ -124,8 +124,9 @@ export function SettingsPage({
 
         <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-400 list-disc list-inside leading-relaxed">
           <li>
-            Session-limited storage: workspaces and uploaded datasets live strictly in memory for your
-            active browser session and are never saved to disk. Closing or clearing your session removes all data permanently.
+            Session-limited storage: all workspaces and uploaded datasets live strictly in memory for
+            the current page session and are never saved to disk. Reloading, closing the tab, or
+            clearing your session immediately deletes every workspace and dataset.
           </li>
           <li>
             Read-only SQL execution enforced on the backend: only single <span className="font-mono">SELECT</span>,{' '}

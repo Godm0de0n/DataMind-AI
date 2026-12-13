@@ -115,6 +115,23 @@ export default function App() {
     }
   };
 
+  const handleDeleteProject = async (projectId: string) => {
+    try {
+      const targetName = projects.find((p) => p.id === projectId)?.name ?? 'Workspace';
+      const res = await api.deleteProject(projectId);
+      setProjects(res.projects);
+      const nextId = res.projects[0]?.id ?? 'demo-retail-commerce';
+      const projRes = await api.getProject(nextId);
+      setProject(projRes.project);
+      setCharts(projRes.charts);
+      setQualityIssues(projRes.qualityIssues);
+      setActiveView('overview');
+      addToast('info', `Workspace "${targetName}" deleted`);
+    } catch (err) {
+      addToast('error', 'Failed to delete workspace', err instanceof Error ? err.message : undefined);
+    }
+  };
+
   const handleUploadFiles = async (files: File[], replaceDatasetId?: string) => {
     if (!project) return;
     try {
@@ -247,6 +264,7 @@ export default function App() {
       currentProject={project}
       onSelectProject={(id) => loadProject(id)}
       onCreateProject={handleCreateProject}
+      onDeleteProject={handleDeleteProject}
       onClearSession={handleClearSession}
       darkMode={darkMode}
       onToggleTheme={() => setDarkMode((d) => !d)}

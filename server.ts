@@ -79,8 +79,9 @@ async function bootstrap() {
   });
 
   app.post('/api/session/clear', (req: Request, res: Response) => {
+    const querySessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
     const bodySessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
-    const rawId = req.header('x-session-id') ?? bodySessionId;
+    const rawId = req.header('x-session-id') ?? querySessionId ?? bodySessionId;
     const cleared = sessionManager.destroySession(rawId);
     res.json({ cleared });
   });
@@ -114,6 +115,23 @@ async function bootstrap() {
     }
     const project = store.createProject(name.slice(0, 80), (description ?? '').slice(0, 300));
     res.status(201).json({ project });
+  });
+
+  // Delete an ephemeral workspace in the active session
+  app.delete('/api/projects/:projectId', (req: Request, res: Response) => {
+    const store = getSessionStore(res);
+    const { projectId } = req.params;
+    const project = store.getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    if (project.isDemo) {
+      res.status(400).json({ error: 'Use Delete Sample Data to clear datasets from the sample workspace.' });
+      return;
+    }
+    store.deleteProject(projectId);
+    res.json({ deleted: true, projects: store.listProjects() });
   });
 
   // Get full project state + auto-generated dashboard charts

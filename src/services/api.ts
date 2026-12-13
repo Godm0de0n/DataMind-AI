@@ -13,8 +13,8 @@ import type {
   SqlExecutionResult,
 } from '../types/analytics';
 
-const SESSION_STORAGE_KEY = 'datamind-session-id';
-let fallbackSessionId: string | null = null;
+let activeSessionId: string | null = null;
+let teardownRegistered = false;
 
 function generateSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -23,34 +23,46 @@ function generateSessionId(): string {
   return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function getSessionId(): string {
-  try {
-    const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (existing && existing.length >= 6) {
-      fallbackSessionId = existing;
-      return existing;
-    }
-    const created = fallbackSessionId ?? generateSessionId();
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, created);
-    fallbackSessionId = created;
-    return created;
-  } catch {
-    if (!fallbackSessionId) {
-      fallbackSessionId = generateSessionId();
-    }
-    return fallbackSessionId;
-  }
-}
+function registerSessionTeardown(): void {
+  if (teardownRegistered || typeof window === 'undefined') return;
+  teardownRegistered = true;
 
-export function rotateSessionId(): string {
-  const nextId = generateSessionId();
-  fallbackSessionId = nextId;
+  // Ensure no legacy sessionStorage key lingers across reloads
   try {
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, nextId);
+    window.sessionStorage.removeItem('datamind-session-id');
   } catch {
     // Ignore storage error
   }
-  return nextId;
+
+  const tearDown = () => {
+    if (!activeSessionId) return;
+    const idToClear = activeSessionId;
+    const url = `/api/session/clear?sessionId=${encodeURIComponent(idToClear)}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const payload = new Blob([JSON.stringify({ sessionId: idToClear })], {
+        type: 'application/json',
+      });
+      navigator.sendBeacon(url, payload);
+    } else {
+      void fetch(url, { method: 'POST', keepalive: true });
+    }
+  };
+
+  window.addEventListener('pagehide', tearDown);
+}
+
+export function getSessionId(): string {
+  registerSessionTeardown();
+  if (!activeSessionId) {
+    activeSessionId = generateSessionId();
+  }
+  return activeSessionId;
+}
+
+export function rotateSessionId(): string {
+  registerSessionTeardown();
+  activeSessionId = generateSessionId();
+  return activeSessionId;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -94,6 +106,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, description }),
     }),
+
+  deleteProject: (projectId: string) =>
+    requestJson<{ deleted: boolean; projects: ProjectSummary[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      { method: 'DELETE' }
+    ),
 
   getProject: (projectId: string) =>
     requestJson<{

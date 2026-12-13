@@ -212,18 +212,25 @@ test('SessionStoreManager isolates sessions strictly in memory with zero disk pe
     assert.equal(storeA.listProjects()[0].id, 'demo-retail-commerce');
     assert.equal(storeB.listProjects().length, 1);
 
-    // Mutate Session A with a custom workspace and dataset rows
+    // Mutate Session A with two custom workspaces and dataset rows
     const customProj = storeA.createProject('Secret Session A', 'Transient workspace');
+    const customProj2 = storeA.createProject('Temp Workspace 2', 'Second transient workspace');
     storeA.saveDatasetRows(customProj.id, 'ds-custom', [{ id: 1, val: 'ephemeral' }]);
-    assert.equal(storeA.listProjects().length, 2);
+    storeA.saveDatasetRows(customProj2.id, 'ds-custom-2', [{ id: 2, val: 'ephemeral-2' }]);
+    assert.equal(storeA.listProjects().length, 3);
 
-    // Session B must not see Session A's workspace
+    // Individual workspace deletion frees workspace & its rows immediately
+    assert.equal(storeA.deleteProject(customProj2.id), true);
+    assert.equal(storeA.listProjects().length, 2);
+    assert.equal(storeA.loadDatasetRows(customProj2.id, 'ds-custom-2').length, 0);
+
+    // Session B must not see Session A's workspaces
     assert.equal(storeB.listProjects().length, 1);
 
     // Zero disk persistence: .datamind-data directory must never be created
     assert.equal(fs.existsSync(path.resolve(process.cwd(), '.datamind-data')), false);
 
-    // Destroy Session A: everything is permanently removed
+    // Destroy Session A: all remaining workspaces and rows are permanently removed
     const destroyed = manager.destroySession('sess-alpha-111');
     assert.equal(destroyed, true);
     assert.equal(manager.hasSession('sess-alpha-111'), false);

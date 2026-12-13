@@ -333,6 +333,24 @@ ORDER BY net_revenue DESC`,
     this.projects.set(project.id, project);
   }
 
+  deleteProject(projectId: string): boolean {
+    const project = this.projects.get(projectId);
+    if (!project) return false;
+
+    for (const ds of project.datasets) {
+      this.deleteDatasetRows(projectId, ds.id);
+    }
+    for (const key of Array.from(this.datasetRows.keys())) {
+      if (key.startsWith(`${projectId}::`)) {
+        this.datasetRows.delete(key);
+      }
+    }
+    this.qualityIssuesCache.delete(projectId);
+    this.engine.invalidateProject(projectId);
+    this.projects.delete(projectId);
+    return true;
+  }
+
   async ensureEngineLoaded(projectId: string): Promise<void> {
     if (this.engine.hasProjectLoaded(projectId)) return;
     const project = this.projects.get(projectId);
