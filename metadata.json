@@ -1,0 +1,8 @@
+{
+  "name": "DataMind AI",
+  "description": "AI-powered data analytics platform for multi-format dataset ingestion, automated profiling, interactive dashboards, natural-language data chat, SQL builder, relationship discovery, and visual ER mapping powered by Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
